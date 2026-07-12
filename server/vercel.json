@@ -1,0 +1,6 @@
+{
+  "version": 2,
+  "functions": {
+    "api/ics.js": { "maxDuration": 15 }
+  }
+}

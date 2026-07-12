@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Sharks Beer League</string>
+    <string name="view_schedule">View My Schedule</string>
+    <string name="export_all_to_calendar">Export All Games to Calendar</string>
+    <string name="sync_title">Live Sync to Google Calendar</string>
+    <string name="sync_hint">Automatically keeps your Google Calendar up to date when the schedule changes. Checks every 6 hours in the background.</string>
+    <string name="sync_now">Sync Now</string>
+    <string name="sync_status_failed">Last sync failed</string>
+    <string name="sync_status_pending">Sync enabled — will check every 6 hours</string>
+    <string name="dismiss">Dismiss</string>
+    <string name="tab_schedule">Schedule</string>
+    <string name="tab_icevite">Icevite</string>
+    <string name="rsvp_in">In!</string>
+    <string name="rsvp_maybe">Maybe</string>
+    <string name="rsvp_out">Out!</string>
+    <string name="rsvp_note_title">Add a note for \"Maybe\"</string>
+    <string name="rsvp_note_hint">icevite requires a note (e.g. \"might be 10 min late\")</string>
+</resources>

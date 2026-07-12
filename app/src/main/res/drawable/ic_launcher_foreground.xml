@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple hockey puck icon for the launcher -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer teal circle background inset -->
+    <path
+        android:fillColor="#007A87"
+        android:pathData="M54,54m-38,0a38,38 0,1 1,76 0a38,38 0,1 1,-76 0" />
+    <!-- Hockey puck shape (ellipse) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,45 C39,45 28,49 28,54 C28,59 39,63 54,63 C69,63 80,59 80,54 C80,49 69,45 54,45 Z" />
+    <path
+        android:fillColor="#1A1A2E"
+        android:pathData="M54,47 C40.5,47 30,50.7 30,54 C30,57.3 40.5,61 54,61 C67.5,61 78,57.3 78,54 C78,50.7 67.5,47 54,47 Z" />
+</vector>

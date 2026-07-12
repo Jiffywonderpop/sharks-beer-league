@@ -1,0 +1,8 @@
+{
+  "name": "sharks-beer-league-server",
+  "version": "1.0.0",
+  "engines": { "node": "18.x" },
+  "dependencies": {
+    "node-html-parser": "^6.1.12"
+  }
+}

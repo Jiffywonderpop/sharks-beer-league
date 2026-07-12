@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sharks Beer League</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- ── VIEW 1: Team Picker ── -->
+  <div id="view-picker" class="view">
+    <header class="app-header">
+      <span class="header-logo">🏒</span>
+      <span class="header-title">Sharks Beer League</span>
+    </header>
+
+    <div id="status" class="status-bar">Fetching schedule from SIAHL…</div>
+    <div id="loading" class="loading-wrap">
+      <div class="spinner"></div>
+    </div>
+
+    <div id="divisions-container" class="divisions-container"></div>
+
+    <div id="picker-actions" class="picker-actions hidden">
+      <div class="picker-row">
+        <button id="btn-select-all" class="btn-secondary btn-sm">Select All</button>
+        <button id="btn-clear-all"  class="btn-secondary btn-sm">Clear All</button>
+      </div>
+      <button id="btn-view-schedule" class="btn-primary" disabled>View My Schedule</button>
+    </div>
+  </div>
+
+  <!-- ── VIEW 2: Schedule ── -->
+  <div id="view-schedule" class="view hidden">
+    <header class="app-header">
+      <button id="btn-back" class="btn-back">← Back</button>
+      <span class="header-title">My Schedule</span>
+    </header>
+
+    <!-- Schedule changes banner (shown when background detects updates) -->
+    <div id="changes-banner" class="changes-banner hidden">
+      <span id="changes-text" class="changes-text"></span>
+      <div class="changes-actions">
+        <button id="btn-download-updated" class="btn-changes-dl">⬇ Updated .ics</button>
+        <button id="btn-dismiss-changes"  class="btn-changes-dismiss" title="Dismiss">✕</button>
+      </div>
+    </div>
+
+    <div id="schedule-meta" class="schedule-meta"></div>
+
+    <!-- Export -->
+    <div class="export-bar">
+      <button id="btn-export-ics"      class="btn-export btn-export-ics">⬇ Download .ics</button>
+      <button id="btn-export-gcal-all" class="btn-export btn-export-gcal">📅 All → Google Cal</button>
+    </div>
+    <p class="export-note">
+      .ics imports into Apple Calendar, Google Calendar, Outlook &amp; all iCal apps
+    </p>
+
+    <!-- Live Sync -->
+    <div class="sync-section">
+      <div class="sync-header-row">
+        <div class="sync-label-wrap">
+          <span class="sync-icon">🔄</span>
+          <span class="sync-label">Live Google Calendar Sync</span>
+        </div>
+        <label class="toggle-switch" title="Enable live sync">
+          <input type="checkbox" id="toggle-live-sync">
+          <span class="toggle-track"></span>
+        </label>
+      </div>
+      <div id="sync-status-row" class="sync-status-row hidden">
+        <span id="sync-status-text" class="sync-status-text"></span>
+        <button id="btn-sync-now" class="btn-sync-now">Sync Now</button>
+      </div>
+      <div id="sync-error" class="sync-error hidden"></div>
+      <p class="sync-hint" id="sync-hint">
+        Automatically keeps your Google Calendar up to date when the schedule changes.
+        Checks every 6 hours in the background.
+      </p>
+    </div>
+
+    <!-- Webcal subscription (simpler alternative to OAuth live sync) -->
+    <div class="webcal-section">
+      <button id="btn-webcal-toggle" class="webcal-toggle">
+        <span>📡 Subscribe  <span class="webcal-note">no sign-in required</span></span>
+        <span id="webcal-chevron">▶</span>
+      </button>
+      <div id="webcal-body" class="webcal-body hidden">
+        <!-- Shown once server URL is saved -->
+        <div id="webcal-url-row" class="webcal-url-row hidden">
+          <input id="webcal-url-display" class="webcal-url-display" readonly>
+          <div class="webcal-btn-row">
+            <button id="btn-copy-webcal"    class="btn-webcal">Copy URL</button>
+            <button id="btn-apple-cal"      class="btn-webcal">🍎 Apple Cal</button>
+            <button id="btn-gcal-subscribe" class="btn-webcal btn-webcal-gcal">📅 Google Cal</button>
+          </div>
+        </div>
+        <!-- Shown when no server URL is configured -->
+        <div id="webcal-setup-row" class="webcal-setup-row hidden">
+          <input id="webcal-server-input" class="webcal-server-input"
+                 type="url" placeholder="https://your-app.vercel.app">
+          <button id="btn-save-server" class="btn-webcal">Save</button>
+        </div>
+        <p class="webcal-hint" id="webcal-hint"></p>
+      </div>
+    </div>
+
+    <div id="games-container" class="games-container"></div>
+  </div>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

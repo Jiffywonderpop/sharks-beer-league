@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sharks brand colors -->
+    <color name="sharks_teal">#007A87</color>
+    <color name="sharks_teal_dark">#005F6A</color>
+    <color name="sharks_teal_light">#E0F4F6</color>
+    <color name="sharks_orange">#F47920</color>
+
+    <!-- UI colors -->
+    <color name="background">#F2F4F6</color>
+    <color name="white">#FFFFFF</color>
+    <color name="divider">#E8EAED</color>
+    <color name="division_header_bg">#EBF7F8</color>
+
+    <!-- Text colors -->
+    <color name="text_primary">#1A1A2E</color>
+    <color name="text_secondary">#5A6478</color>
+    <color name="text_hint">#9AA3B0</color>
+
+    <!-- Badge colors -->
+    <color name="badge_home_bg">#007A87</color>
+    <color name="badge_away_bg">#F47920</color>
+
+    <!-- Changes banner -->
+    <color name="banner_bg">#FFF3E0</color>
+    <color name="banner_text">#E65100</color>
+
+    <!-- Material theme colors -->
+    <color name="colorPrimary">@color/sharks_teal</color>
+    <color name="colorPrimaryVariant">@color/sharks_teal_dark</color>
+    <color name="colorOnPrimary">@color/white</color>
+    <color name="colorSecondary">@color/sharks_orange</color>
+    <color name="colorOnSecondary">@color/white</color>
+</resources>

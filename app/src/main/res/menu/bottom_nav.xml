@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_schedule"
+        android:icon="@drawable/ic_calendar_small"
+        android:title="@string/tab_schedule" />
+    <item
+        android:id="@+id/nav_icevite"
+        android:icon="@drawable/ic_icevite"
+        android:title="@string/tab_icevite" />
+</menu>

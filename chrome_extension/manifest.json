@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Sharks Beer League Schedule",
+  "version": "2.0",
+  "description": "View and live-sync your SIAHL beer league schedule to Google Calendar.",
+  "minimum_chrome_version": "95",
+
+  "permissions": ["tabs", "identity", "storage", "alarms"],
+  "host_permissions": [
+    "https://stats.sharksice.timetoscore.com/*",
+    "https://www.googleapis.com/*"
+  ],
+
+  "oauth2": {
+    "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar"
+    ]
+  },
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "icons": {
+    "16":  "icons/icon16.png",
+    "48":  "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Sharks Beer League Schedule",
+    "default_icon": {
+      "16":  "icons/icon16.png",
+      "48":  "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}

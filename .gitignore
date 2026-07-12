@@ -1,0 +1,28 @@
+# Local Android config (machine-specific)
+local.properties
+
+# Build outputs
+build/
+app/build/
+.gradle/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Keystore files
+*.jks
+*.keystore
+
+# Node / server deps
+node_modules/
+npm-debug.log
+
+# OS
+.DS_Store
+Thumbs.db
