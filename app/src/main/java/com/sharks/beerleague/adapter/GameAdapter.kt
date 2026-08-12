@@ -67,19 +67,35 @@ class GameAdapter(
             binding.tvRink.text = game.rink
             binding.tvDivision.text = game.division
 
-            // Bold the user's team in the matchup
-            val matchupText = "${game.awayTeam}  vs  ${game.homeTeam}"
-            val spannable = SpannableString(matchupText)
-            if (isUserAway) {
-                spannable.setSpan(StyleSpan(Typeface.BOLD), 0, game.awayTeam.length, 0)
-            }
-            if (isUserHome) {
-                val start = matchupText.indexOf(game.homeTeam)
-                if (start >= 0) {
-                    spannable.setSpan(StyleSpan(Typeface.BOLD), start, start + game.homeTeam.length, 0)
+            // Matchup — an unseeded playoff row has no teams to show at all
+            if (game.isPlayoff && game.isUnseeded) {
+                val ctx = binding.root.context
+                binding.tvMatchup.text = if (game.playoffSlotCount > 1) {
+                    ctx.resources.getQuantityString(
+                        R.plurals.playoff_night_tbd,
+                        game.playoffSlotCount,
+                        game.playoffSlotCount
+                    )
+                } else {
+                    ctx.getString(R.string.playoff_slot_tbd)
                 }
+            } else {
+                // Bold the user's team in the matchup
+                val matchupText = "${game.awayLabel}  vs  ${game.homeLabel}"
+                val spannable = SpannableString(matchupText)
+                if (isUserAway) {
+                    spannable.setSpan(StyleSpan(Typeface.BOLD), 0, game.awayLabel.length, 0)
+                }
+                if (isUserHome) {
+                    val start = matchupText.lastIndexOf(game.homeLabel)
+                    if (start >= 0) {
+                        spannable.setSpan(StyleSpan(Typeface.BOLD), start, start + game.homeLabel.length, 0)
+                    }
+                }
+                binding.tvMatchup.text = spannable
             }
-            binding.tvMatchup.text = spannable
+
+            binding.tvPlayoff.visibility = if (game.isPlayoff) View.VISIBLE else View.GONE
 
             // Home/Away badge
             when {
@@ -96,8 +112,9 @@ class GameAdapter(
                 else -> binding.tvHomeAway.visibility = View.GONE
             }
 
-            // Only show add-to-calendar if we have a valid time
-            binding.btnAddToCalendar.isEnabled = game.startTimeMs > 0
+            // Only offer add-to-calendar for a single dated slot — a collapsed playoff night
+            // spans several ice times and there's nothing concrete to put on the calendar yet.
+            binding.btnAddToCalendar.isEnabled = game.startTimeMs > 0 && game.playoffSlotCount == 1
             binding.btnAddToCalendar.setOnClickListener { onAddToCalendar(game) }
 
             bindRsvp(game)

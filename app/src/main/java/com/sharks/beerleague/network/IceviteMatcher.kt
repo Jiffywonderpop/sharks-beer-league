@@ -25,6 +25,10 @@ object IceviteMatcher {
         val result = LinkedHashMap<String, IceviteGame>()
 
         for (game in siahlGames) {
+            // Unseeded playoff slots have no team names, so nothing can disambiguate them from
+            // the other games in that time slot — never guess an RSVP row for one.
+            if (game.isUnseeded) continue
+
             val key = normTime(game.date + game.time)
             val candidates = byTime[key] ?: continue
             if (candidates.isEmpty()) continue
@@ -50,6 +54,9 @@ object IceviteMatcher {
         if (ic.isEmpty()) return false
         val home = normName(game.homeTeam)
         val away = normName(game.awayTeam)
-        return home.contains(ic) || ic.contains(home) || away.contains(ic) || ic.contains(away)
+        // A blank side (unseeded playoff slot) must not count as a match — every name
+        // "contains" the empty string.
+        return (home.isNotEmpty() && (home.contains(ic) || ic.contains(home))) ||
+               (away.isNotEmpty() && (away.contains(ic) || ic.contains(away)))
     }
 }

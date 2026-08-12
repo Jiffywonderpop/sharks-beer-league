@@ -28,7 +28,7 @@
                 android:layout_width="14dp"
                 android:layout_height="14dp"
                 android:src="@drawable/ic_calendar_small"
-                android:tint="@color/sharks_teal"
+                app:tint="@color/sharks_teal"
                 android:contentDescription="Date" />
 
             <TextView
@@ -40,6 +40,22 @@
                 android:textColor="@color/sharks_teal"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_playoff"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:background="@drawable/bg_badge_playoff"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingTop="2dp"
+                android:paddingBottom="2dp"
+                android:text="@string/badge_playoff"
+                android:textColor="@color/white"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/tv_home_away"
@@ -94,7 +110,7 @@
                 android:layout_width="13dp"
                 android:layout_height="13dp"
                 android:src="@drawable/ic_location"
-                android:tint="@color/text_secondary"
+                app:tint="@color/text_secondary"
                 android:contentDescription="Location" />
 
             <TextView

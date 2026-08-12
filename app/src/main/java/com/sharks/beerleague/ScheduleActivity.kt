@@ -31,12 +31,23 @@ class ScheduleActivity : AppCompatActivity(), IceviteCoordinator, IceviteSyncLis
         supportActionBar?.title = "My Schedule"
 
         val userTeams = intent.getStringArrayListExtra(EXTRA_TEAMS)?.toSet() ?: emptySet()
-        val myGames   = AppData.allGames
-            .filter { it.awayTeam in userTeams || it.homeTeam in userTeams }
+        val myGames   = ScheduleFragment.selectMyGames(AppData.allGames, userTeams)
 
-        val upcomingCount = myGames.count { it.startTimeMs > System.currentTimeMillis() }
+        val now       = System.currentTimeMillis()
+        val teamGames = myGames.filter { it.awayTeam in userTeams || it.homeTeam in userTeams }
+        // Nights the league has booked playoff ice for this division but hasn't seeded yet.
+        val playoffNights = myGames.count {
+            it.isPlayoff && it.isUnseeded && it.startTimeMs > now
+        }
+
         binding.tvTeamsSummary.text = userTeams.sorted().joinToString(" • ")
-        binding.tvGameCount.text    = "$upcomingCount upcoming · ${myGames.size} total games"
+        binding.tvGameCount.text    = buildString {
+            append("${teamGames.count { it.startTimeMs > now }} upcoming")
+            append(" · ${teamGames.size} total games")
+            if (playoffNights > 0) {
+                append(" · $playoffNights playoff night${if (playoffNights > 1) "s" else ""}")
+            }
+        }
 
         if (savedInstanceState == null) {
             scheduleFragment = ScheduleFragment.newInstance(userTeams)

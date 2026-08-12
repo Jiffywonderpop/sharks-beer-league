@@ -13,18 +13,64 @@ object ScheduleScraper {
     private const val SCHEDULE_URL =
         "https://stats.sharksice.timetoscore.com/team-cal.php?stat_class=1&league=1"
 
+    // The full-league feed is ~600 KB and the server regularly takes 30–40 s to produce it.
+    private const val FETCH_TIMEOUT_MS = 90_000
+
     private val DIVISION_REGEX = Regex("""Adult Division \S+""")
+
+    // SUMMARY is "{location} {away}  @ {home}". Either team is blank on playoff slots that
+    // the league has put on the ice schedule but not yet seeded.
+    private val SUMMARY_TEAMS_REGEX = Regex("""^(.*?)\s*@\s*(.*)$""")
 
     suspend fun fetchSchedule(): Result<List<Game>> = withContext(Dispatchers.IO) {
         runCatching {
             val icsText = Jsoup.connect(SCHEDULE_URL)
                 .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/91.0.4472.120 Mobile Safari/537.36")
-                .timeout(20_000)
+                .timeout(FETCH_TIMEOUT_MS)
+                .maxBodySize(0)          // default is 1 MB; the feed is close to that and growing
                 .ignoreContentType(true)
                 .execute()
                 .body()
-            parseGames(icsText)
+
+            // A truncated response still arrives as HTTP 200. Importing one would look like a
+            // mass cancellation to ChangeDetector, so insist on a complete calendar.
+            if (!icsText.contains("BEGIN:VCALENDAR") || !icsText.contains("END:VCALENDAR")) {
+                error("Schedule feed was cut off after ${icsText.length} bytes — please retry")
+            }
+
+            val games = parseGames(icsText)
+            if (games.isEmpty()) {
+                error("Schedule feed contained no games — the SIAHL feed format may have changed")
+            }
+            games
         }
+    }
+
+    /** A game as read out of the feed, before playoff slots are identified. */
+    private data class ParsedGame(
+        val gameId: String,
+        val date: String,
+        val time: String,
+        val rink: String,
+        val division: String,
+        val awayTeam: String,
+        val homeTeam: String,
+        val startTimeMs: Long,
+        val day: String          // "yyyyMMdd" in Pacific time, "" if the time was unparseable
+    ) {
+        val isSeeded: Boolean get() = awayTeam.isNotEmpty() && homeTeam.isNotEmpty()
+
+        fun toGame(isPlayoff: Boolean) = Game(
+            gameId      = gameId,
+            date        = date,
+            time        = time,
+            rink        = rink,
+            division    = division,
+            awayTeam    = awayTeam,
+            homeTeam    = homeTeam,
+            startTimeMs = startTimeMs,
+            isPlayoff   = isPlayoff
+        )
     }
 
     private fun parseGames(icsText: String): List<Game> {
@@ -36,8 +82,9 @@ object ScheduleScraper {
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
         val dateFmt = SimpleDateFormat("EEE MMM d", Locale.US).apply { timeZone = ptZone }
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US).apply { timeZone = ptZone }
+        val dayFmt  = SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = ptZone }
 
-        val games = mutableListOf<Game>()
+        val parsed = mutableListOf<ParsedGame>()
         var uid = ""; var summary = ""; var location = ""
         var description = ""; var dtstart = ""
         var inEvent = false
@@ -50,8 +97,8 @@ object ScheduleScraper {
                 }
                 line == "END:VEVENT" && inEvent -> {
                     inEvent = false
-                    buildGame(uid, summary, location, description, dtstart,
-                        utcFmt, dateFmt, timeFmt)?.let { games.add(it) }
+                    parseEvent(uid, summary, location, description, dtstart,
+                        utcFmt, dateFmt, timeFmt, dayFmt)?.let { parsed.add(it) }
                 }
                 !inEvent                        -> Unit
                 line.startsWith("UID:")         -> uid         = line.removePrefix("UID:")
@@ -63,49 +110,80 @@ object ScheduleScraper {
             }
         }
 
-        return games.sortedWith(compareBy({ it.startTimeMs }, { it.division }))
+        return classifyPlayoffs(parsed)
+            .sortedWith(compareBy({ it.startTimeMs }, { it.division }))
     }
 
-    private fun buildGame(
+    /**
+     * SIAHL books playoff ice before the bracket is seeded, so those events reach the feed with
+     * one or both team names blank. A blank slot is treated as a playoff game when it falls on or
+     * after the last day its division has a fully-seeded game — i.e. once the regular season is
+     * done. Blank slots earlier in the season are unassigned or rescheduled ice, and are dropped.
+     */
+    private fun classifyPlayoffs(parsed: List<ParsedGame>): List<Game> {
+        val regularSeasonEnd = mutableMapOf<String, String>()
+        for (game in parsed) {
+            if (!game.isSeeded || game.day.isEmpty()) continue
+            val current = regularSeasonEnd[game.division]
+            if (current == null || game.day > current) regularSeasonEnd[game.division] = game.day
+        }
+
+        val games = mutableListOf<Game>()
+        for (game in parsed) {
+            if (game.isSeeded) {
+                games.add(game.toGame(isPlayoff = false))
+                continue
+            }
+            val seasonEnd = regularSeasonEnd[game.division] ?: continue
+            if (game.day.isEmpty() || game.day < seasonEnd) continue
+            games.add(game.toGame(isPlayoff = true))
+        }
+        return games
+    }
+
+    private fun parseEvent(
         uid: String, summary: String, location: String,
         description: String, dtstart: String,
-        utcFmt: SimpleDateFormat, dateFmt: SimpleDateFormat, timeFmt: SimpleDateFormat
-    ): Game? {
+        utcFmt: SimpleDateFormat, dateFmt: SimpleDateFormat,
+        timeFmt: SimpleDateFormat, dayFmt: SimpleDateFormat
+    ): ParsedGame? {
+        // The description opens with "Play at {rink}" for games and "Practice at {rink}" otherwise.
+        if (description.trimStart().startsWith("Practice at")) return null
+
         // Division lives in the game description: "…Adult Division 5A…"
         val division = DIVISION_REGEX.find(description)?.value ?: return null
 
-        // Teams live in SUMMARY as "{location} {away}  @ {home}"
-        val teamsStr = summary.removePrefix("$location ").trim()
-        val sepIdx   = teamsStr.indexOf("  @ ")
-        if (sepIdx < 0) return null
-        val awayTeam = teamsStr.substring(0, sepIdx).trim()
-        val homeTeam = teamsStr.substring(sepIdx + 4).trim()
-        if (awayTeam.isEmpty() || homeTeam.isEmpty()) return null
+        val teamsStr = summary.removePrefix("$location ")
+        val teams    = SUMMARY_TEAMS_REGEX.find(teamsStr) ?: return null
+        val awayTeam = teams.groupValues[1].trim()
+        val homeTeam = teams.groupValues[2].trim()
 
         val startTimeMs = try { utcFmt.parse(dtstart)?.time ?: 0L } catch (_: Exception) { 0L }
-        val date = if (startTimeMs > 0L) dateFmt.format(Date(startTimeMs)) else ""
-        val time = if (startTimeMs > 0L) timeFmt.format(Date(startTimeMs)) else ""
+        val hasTime = startTimeMs > 0L
+        val start   = Date(startTimeMs)
 
-        return Game(
+        return ParsedGame(
             gameId      = uid.ifEmpty { dtstart },
-            date        = date,
-            time        = time,
+            date        = if (hasTime) dateFmt.format(start) else "",
+            time        = if (hasTime) timeFmt.format(start) else "",
             rink        = location,
             division    = division,
             awayTeam    = awayTeam,
             homeTeam    = homeTeam,
-            startTimeMs = startTimeMs
+            startTimeMs = startTimeMs,
+            day         = if (hasTime) dayFmt.format(start) else ""
         )
     }
 
     fun extractDivisions(games: List<Game>): List<Division> {
         val divisionTeams = linkedMapOf<String, TreeSet<String>>()
         for (game in games) {
-            divisionTeams.getOrPut(game.division) { TreeSet(String.CASE_INSENSITIVE_ORDER) }
-                .apply {
-                    add(game.awayTeam)
-                    add(game.homeTeam)
-                }
+            val teams = divisionTeams.getOrPut(game.division) {
+                TreeSet(String.CASE_INSENSITIVE_ORDER)
+            }
+            // Unseeded playoff slots carry blank team names — never offer those in the picker.
+            if (game.awayTeam.isNotEmpty()) teams.add(game.awayTeam)
+            if (game.homeTeam.isNotEmpty()) teams.add(game.homeTeam)
         }
         return divisionTeams.entries
             .sortedBy { it.key }

@@ -20,6 +20,7 @@
     <!-- Badge colors -->
     <color name="badge_home_bg">#007A87</color>
     <color name="badge_away_bg">#F47920</color>
+    <color name="badge_playoff_bg">#1A1A2E</color>
 
     <!-- Changes banner -->
     <color name="banner_bg">#FFF3E0</color>

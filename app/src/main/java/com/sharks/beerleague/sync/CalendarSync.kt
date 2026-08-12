@@ -140,7 +140,7 @@ object CalendarSync {
 
     private fun buildEventValues(calendarId: Long, game: Game) = ContentValues().apply {
         put(CalendarContract.Events.CALENDAR_ID,    calendarId)
-        put(CalendarContract.Events.TITLE,          "${game.awayTeam} @ ${game.homeTeam}")
+        put(CalendarContract.Events.TITLE,          game.title)
         put(CalendarContract.Events.DTSTART,        game.startTimeMs)
         put(CalendarContract.Events.DTEND,          game.startTimeMs + GAME_DURATION_MS)
         put(CalendarContract.Events.EVENT_TIMEZONE, TZ_LA)
@@ -150,7 +150,7 @@ object CalendarSync {
     }
 
     private fun ExistingEvent.needsUpdate(game: Game): Boolean {
-        val expectedTitle    = "${game.awayTeam} @ ${game.homeTeam}"
+        val expectedTitle    = game.title
         val expectedLocation = formatRinkLocation(game.rink)
         return title != expectedTitle || dtStart != game.startTimeMs || location != expectedLocation
     }

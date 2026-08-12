@@ -136,19 +136,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         ensureChannel(nm, CHANNEL_ID, "Schedule Changes",
             "Alerts when the SIAHL schedule changes")
 
-        val parts = buildList {
-            if (changes.added > 0)
-                add("${changes.added} new game${if (changes.added > 1) "s" else ""}")
-            if (changes.rescheduled > 0)
-                add("${changes.rescheduled} rescheduled")
-            if (changes.cancelled > 0)
-                add("${changes.cancelled} cancelled")
-        }
-
         val notif = NotificationCompat.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_calendar_small)
             .setContentTitle("Schedule Updated")
-            .setContentText(parts.joinToString(", "))
+            .setContentText(changes.summaryParts().joinToString(", "))
             .setContentIntent(buildOpenSchedulePendingIntent(ctx, PENDING_REQ_SCHEDULE))
             .setAutoCancel(true)
             .build()

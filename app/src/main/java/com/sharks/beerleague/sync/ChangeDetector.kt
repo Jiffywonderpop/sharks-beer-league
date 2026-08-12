@@ -7,8 +7,25 @@ object ChangeDetector {
 
     private const val GAME_DURATION_MS = 90 * 60 * 1000L
 
-    /** Stable fingerprint for a game — changes if the time or rink changes. */
-    fun fingerprint(game: Game): String = "${game.startTimeMs}|${game.rink}"
+    /**
+     * Stable fingerprint for a game: "startTimeMs|rink|away@home". Changes if the game is moved
+     * or if the matchup changes — the latter is how a playoff slot announces its seeding, since
+     * SIAHL publishes the ice time first and fills the teams in later. None of the three parts
+     * ever contains a "|" in this feed.
+     */
+    fun fingerprint(game: Game): String =
+        "${game.startTimeMs}|${game.rink}|${game.awayTeam}@${game.homeTeam}"
+
+    /** "startTimeMs|rink" — when this changes, the game itself moved. */
+    private fun slotOf(fingerprint: String): String = fingerprint.substringBeforeLast('|')
+
+    /** "away@home" — empty on either side means the league hasn't seeded that spot yet. */
+    private fun matchupOf(fingerprint: String): String = fingerprint.substringAfterLast('|')
+
+    private fun hasUnseededSide(matchup: String): Boolean {
+        val at = matchup.lastIndexOf('@')
+        return at <= 0 || at == matchup.length - 1
+    }
 
     /**
      * Compare a previous fingerprint snapshot against the current game list.
@@ -20,12 +37,26 @@ object ChangeDetector {
 
         val newMap = newGames.associate { it.gameId to fingerprint(it) }
 
-        val added       = newMap.keys.count       { it !in oldFingerprints }
-        val rescheduled = newMap.entries.count    { (id, fp) -> id in oldFingerprints && oldFingerprints[id] != fp }
-        val cancelled   = oldFingerprints.keys.count { it !in newMap }
+        val added     = newMap.keys.count           { it !in oldFingerprints }
+        val cancelled = oldFingerprints.keys.count  { it !in newMap }
 
-        return if (added > 0 || rescheduled > 0 || cancelled > 0)
-            PendingChanges(added, rescheduled, cancelled)
+        var rescheduled = 0
+        var matchupSet  = 0
+        for ((id, newFp) in newMap) {
+            val oldFp = oldFingerprints[id] ?: continue
+            if (oldFp == newFp) continue
+            when {
+                // Moved to a different time or sheet of ice.
+                slotOf(oldFp) != slotOf(newFp)          -> rescheduled++
+                // Same slot, but an opponent that used to be TBD now has a name.
+                hasUnseededSide(matchupOf(oldFp))       -> matchupSet++
+                // Same slot, opponent swapped outright — still worth surfacing.
+                else                                    -> rescheduled++
+            }
+        }
+
+        return if (added > 0 || rescheduled > 0 || cancelled > 0 || matchupSet > 0)
+            PendingChanges(added, rescheduled, cancelled, matchupSet)
         else
             null
     }

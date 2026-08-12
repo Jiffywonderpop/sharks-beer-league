@@ -50,6 +50,53 @@ class ScheduleFragment : Fragment() {
                 putStringArrayList(ARG_TEAMS, ArrayList(teams))
             }
         }
+
+        /**
+         * The user's own games, plus their divisions' playoff nights. SIAHL publishes playoff ice
+         * before the bracket is seeded, so those slots carry no team names — without them the
+         * schedule looks like it just stops after the regular season. A division can hold half a
+         * dozen unseeded slots on the same night and the user will play at most one, so those are
+         * collapsed into a single row per night instead of listed individually.
+         */
+        fun selectMyGames(allGames: List<Game>, userTeams: Set<String>): List<Game> {
+            if (userTeams.isEmpty()) return emptyList()
+
+            val myGames = allGames.filter {
+                it.awayTeam in userTeams || it.homeTeam in userTeams
+            }
+            val myDivisions = myGames.map { it.division }.toSet()
+
+            // Playoff games that already name the user's team are real games and stay in myGames;
+            // only the fully unseeded ones get collapsed.
+            val openSlots = allGames.filter {
+                it.isPlayoff && it.isUnseeded && it.division in myDivisions
+            }
+
+            return (myGames + collapsePlayoffNights(openSlots)).sortedBy { it.startTimeMs }
+        }
+
+        /** One row per division per calendar night, spanning that night's unseeded slots. */
+        private fun collapsePlayoffNights(slots: List<Game>): List<Game> {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("America/Los_Angeles"))
+            return slots
+                .filter { it.startTimeMs > 0 }
+                .groupBy { slot ->
+                    cal.timeInMillis = slot.startTimeMs
+                    slot.division to
+                        "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}"
+                }
+                .map { (key, nightSlots) ->
+                    val ordered = nightSlots.sortedBy { it.startTimeMs }
+                    val first   = ordered.first()
+                    val last    = ordered.last()
+                    first.copy(
+                        gameId  = "playoff-${key.first}-${key.second}",
+                        time    = if (ordered.size > 1) "${first.time} – ${last.time}" else first.time,
+                        rink    = ordered.map { it.rink }.distinct().sorted().joinToString(", "),
+                        playoffSlotCount = ordered.size
+                    )
+                }
+        }
     }
 
     private var _binding: FragmentScheduleBinding? = null
@@ -91,9 +138,7 @@ class ScheduleFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        myGames = AppData.allGames
-            .filter { game -> game.awayTeam in userTeams || game.homeTeam in userTeams }
-            .sortedBy { it.startTimeMs }
+        myGames = selectMyGames(AppData.allGames, userTeams)
 
         val initialMap = IceviteMatcher.match(myGames, AppData.iceviteGames)
         gameAdapter = GameAdapter(
@@ -289,15 +334,7 @@ class ScheduleFragment : Fragment() {
             binding.changesBanner.visibility = View.GONE
             return
         }
-        val parts = buildList {
-            if (changes.added > 0)
-                add("${changes.added} new game${if (changes.added > 1) "s" else ""}")
-            if (changes.rescheduled > 0)
-                add("${changes.rescheduled} rescheduled")
-            if (changes.cancelled > 0)
-                add("${changes.cancelled} cancelled")
-        }
-        binding.tvChangesText.text = "Schedule updated: ${parts.joinToString(", ")}"
+        binding.tvChangesText.text = "Schedule updated: ${changes.summaryParts().joinToString(", ")}"
         binding.changesBanner.visibility = View.VISIBLE
     }
 
@@ -373,7 +410,7 @@ class ScheduleFragment : Fragment() {
         val endTimeMs = game.startTimeMs + 90 * 60 * 1000L
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
-            putExtra(CalendarContract.Events.TITLE, "${game.awayTeam} @ ${game.homeTeam}")
+            putExtra(CalendarContract.Events.TITLE, game.title)
             putExtra(CalendarContract.Events.EVENT_LOCATION, CalendarSync.formatRinkLocation(game.rink))
             putExtra(CalendarContract.Events.DESCRIPTION,
                 "Division: ${game.division}\nGame ID: ${game.gameId}\nvia SIAHL Beer League")
@@ -390,7 +427,11 @@ class ScheduleFragment : Fragment() {
     // ── ICS export ────────────────────────────────────────────────────────────
 
     private fun exportAllAsIcs() {
-        val exportableGames = myGames.filter { it.startTimeMs > 0 }
+        // Unseeded playoff slots aren't the user's games yet — a division can have several on the
+        // same night and they'd only play one, so keep them out of a bulk calendar export.
+        val exportableGames = myGames.filter {
+            it.startTimeMs > 0 && (it.awayTeam in userTeams || it.homeTeam in userTeams)
+        }
         if (exportableGames.isEmpty()) {
             Toast.makeText(requireContext(), "No games with parseable times to export", Toast.LENGTH_SHORT).show()
             return
@@ -436,7 +477,7 @@ class ScheduleFragment : Fragment() {
                 appendLine("DTSTAMP:$now")
                 appendLine("DTSTART;TZID=America/Los_Angeles:${localFmt.format(start)}")
                 appendLine("DTEND;TZID=America/Los_Angeles:${localFmt.format(end)}")
-                appendLine("SUMMARY:${game.awayTeam} @ ${game.homeTeam}")
+                appendLine("SUMMARY:${game.title}")
                 appendLine("LOCATION:${CalendarSync.formatRinkLocation(game.rink)}")
                 appendLine("DESCRIPTION:Division: ${game.division}\\nGame ID: ${game.gameId}")
                 appendLine("END:VEVENT")

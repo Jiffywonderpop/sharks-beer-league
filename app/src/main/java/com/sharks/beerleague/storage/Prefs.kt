@@ -16,8 +16,18 @@ data class SyncState(
 data class PendingChanges(
     val added: Int = 0,
     val rescheduled: Int = 0,
-    val cancelled: Int = 0
-)
+    val cancelled: Int = 0,
+    /** Playoff slots whose opponent went from TBD to a real team. */
+    val matchupSet: Int = 0
+) {
+    /** Human-readable fragments, e.g. ["2 new games", "1 playoff matchup set"]. */
+    fun summaryParts(): List<String> = buildList {
+        if (added > 0)       add("$added new game${if (added > 1) "s" else ""}")
+        if (rescheduled > 0) add("$rescheduled rescheduled")
+        if (cancelled > 0)   add("$cancelled cancelled")
+        if (matchupSet > 0)  add("$matchupSet playoff matchup${if (matchupSet > 1) "s" else ""} set")
+    }
+}
 
 // ── Prefs wrapper ─────────────────────────────────────────────────────────────
 
@@ -30,8 +40,12 @@ object Prefs {
     private const val KEY_FINGERPRINTS     = "game_fingerprints"
     private const val KEY_CONFLICT_COUNT   = "conflict_count"
     private const val KEY_SCHEDULE_FORMAT  = "schedule_format_version"
-    // Bump this whenever the scraper's game ID scheme changes to avoid spurious change notifications.
-    private const val CURRENT_FORMAT       = 2  // 1 = HTML table (numeric IDs), 2 = ICS feed (UID hashes)
+    // Bump this whenever the scraper's game ID or fingerprint scheme changes to avoid spurious
+    // change notifications.
+    //   1 = HTML table (numeric IDs)
+    //   2 = ICS feed (UID hashes), fingerprint "start|rink"
+    //   3 = fingerprint "start|rink|away@home" (detects playoff seeding)
+    private const val CURRENT_FORMAT       = 3
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -97,7 +111,8 @@ object Prefs {
             PendingChanges(
                 added       = obj.optInt("added", 0),
                 rescheduled = obj.optInt("rescheduled", 0),
-                cancelled   = obj.optInt("cancelled", 0)
+                cancelled   = obj.optInt("cancelled", 0),
+                matchupSet  = obj.optInt("matchupSet", 0)
             )
         } catch (_: Exception) { null }
     }
@@ -111,6 +126,7 @@ object Prefs {
                 put("added",       changes.added)
                 put("rescheduled", changes.rescheduled)
                 put("cancelled",   changes.cancelled)
+                put("matchupSet",  changes.matchupSet)
             }
             editor.putString(KEY_PENDING_CHANGES, obj.toString())
         }
