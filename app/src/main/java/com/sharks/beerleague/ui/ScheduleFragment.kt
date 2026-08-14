@@ -26,12 +26,16 @@ import com.sharks.beerleague.databinding.FragmentScheduleBinding
 import com.sharks.beerleague.model.Game
 import com.sharks.beerleague.model.IceviteGame
 import com.sharks.beerleague.model.IceviteRsvpState
+import com.sharks.beerleague.model.PlayoffProjection
 import com.sharks.beerleague.network.IceviteMatcher
 import com.sharks.beerleague.network.ScheduleScraper
+import com.sharks.beerleague.network.StandingsScraper
 import com.sharks.beerleague.storage.Prefs
 import com.sharks.beerleague.storage.SyncState
 import com.sharks.beerleague.sync.CalendarSync
 import com.sharks.beerleague.sync.ChangeDetector
+import com.sharks.beerleague.sync.PlayoffChangeDetector
+import com.sharks.beerleague.sync.PlayoffPlaceholders
 import com.sharks.beerleague.sync.SyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,22 +61,37 @@ class ScheduleFragment : Fragment() {
          * schedule looks like it just stops after the regular season. A division can hold half a
          * dozen unseeded slots on the same night and the user will play at most one, so those are
          * collapsed into a single row per night instead of listed individually.
+         *
+         * [projections] resolves those slots against the published bracket and the current
+         * standings. Where a projection puts one of the user's teams on the ice, that slot is worth
+         * a row of its own — it's the game they're currently in line to play — so it's kept out of
+         * the collapsed night and shown with its projected matchup.
          */
-        fun selectMyGames(allGames: List<Game>, userTeams: Set<String>): List<Game> {
+        fun selectMyGames(
+            allGames: List<Game>,
+            userTeams: Set<String>,
+            projections: Map<String, PlayoffProjection> = emptyMap()
+        ): List<Game> {
             if (userTeams.isEmpty()) return emptyList()
 
-            val myGames = allGames.filter {
+            val games = StandingsScraper.applyTo(allGames, projections)
+
+            val myGames = games.filter {
                 it.awayTeam in userTeams || it.homeTeam in userTeams
             }
             val myDivisions = myGames.map { it.division }.toSet()
 
             // Playoff games that already name the user's team are real games and stay in myGames;
             // only the fully unseeded ones get collapsed.
-            val openSlots = allGames.filter {
+            val openSlots = games.filter {
                 it.isPlayoff && it.isUnseeded && it.division in myDivisions
             }
+            val (projectedForUser, stillOpen) = openSlots.partition {
+                it.projection?.involves(userTeams) == true
+            }
 
-            return (myGames + collapsePlayoffNights(openSlots)).sortedBy { it.startTimeMs }
+            return (myGames + projectedForUser + collapsePlayoffNights(stillOpen))
+                .sortedBy { it.startTimeMs }
         }
 
         /** One row per division per calendar night, spanning that night's unseeded slots. */
@@ -93,7 +112,9 @@ class ScheduleFragment : Fragment() {
                         gameId  = "playoff-${key.first}-${key.second}",
                         time    = if (ordered.size > 1) "${first.time} – ${last.time}" else first.time,
                         rink    = ordered.map { it.rink }.distinct().sorted().joinToString(", "),
-                        playoffSlotCount = ordered.size
+                        playoffSlotCount = ordered.size,
+                        // The row stands for several slots, so no single matchup describes it.
+                        projection = null
                     )
                 }
         }
@@ -138,25 +159,15 @@ class ScheduleFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        myGames = selectMyGames(AppData.allGames, userTeams)
+        // Show the last known projections immediately, then go get fresh ones.
+        if (AppData.playoffProjections.isEmpty()) {
+            AppData.playoffProjections = Prefs.getPlayoffProjections(requireContext())
+        }
 
-        val initialMap = IceviteMatcher.match(myGames, AppData.iceviteGames)
-        gameAdapter = GameAdapter(
-            games = myGames,
-            userTeams = userTeams,
-            iceviteMap = initialMap,
-            onAddToCalendar = { game -> addGameToCalendar(game) },
-            onRsvp = { _, ic, state -> onRsvp(ic, state) }
-        )
         binding.rvGames.layoutManager = LinearLayoutManager(requireContext())
-        binding.rvGames.adapter = gameAdapter
+        renderGames()
 
         binding.btnExportAll.setOnClickListener { exportAllAsIcs() }
-
-        if (myGames.isEmpty()) {
-            binding.tvEmpty.visibility = View.VISIBLE
-            binding.btnExportAll.isEnabled = false
-        }
 
         suppressToggle = true
         binding.switchLiveSync.isChecked = Prefs.isSyncEnabled(requireContext())
@@ -171,6 +182,59 @@ class ScheduleFragment : Fragment() {
 
         initChangesBanner()
         binding.btnDismissChanges.setOnClickListener { dismissChanges() }
+
+        refreshPlayoffProjections()
+    }
+
+    // ── Playoff projections ───────────────────────────────────────────────────
+
+    /**
+     * Rebuilds the list from [AppData] and the current projections. Cheap enough to redo whenever
+     * the projections change, and it keeps the games list and the adapter from drifting apart.
+     */
+    private fun renderGames() {
+        myGames = selectMyGames(AppData.allGames, userTeams, AppData.playoffProjections)
+
+        gameAdapter = GameAdapter(
+            games = myGames,
+            userTeams = userTeams,
+            iceviteMap = IceviteMatcher.match(myGames, AppData.iceviteGames),
+            onAddToCalendar = { game -> addGameToCalendar(game) },
+            onRsvp = { _, ic, state -> onRsvp(ic, state) }
+        )
+        binding.rvGames.adapter = gameAdapter
+
+        val empty = myGames.isEmpty()
+        binding.tvEmpty.visibility = if (empty) View.VISIBLE else View.GONE
+        binding.btnExportAll.isEnabled = !empty
+    }
+
+    /**
+     * Pulls the current standings and bracket in the background so unseeded playoff slots can show
+     * who's in line to play them. Purely additive: if it fails, the schedule stays exactly as it is.
+     */
+    private fun refreshPlayoffProjections() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val slots = gamesInMyDivisions(AppData.allGames)
+            if (slots.isEmpty()) return@launch
+
+            val projections = StandingsScraper.fetchProjections(slots).getOrNull() ?: return@launch
+
+            if (_binding == null) return@launch
+            AppData.playoffProjections = projections
+            Prefs.setPlayoffProjections(requireContext(), projections)
+            renderGames()
+        }
+    }
+
+    /** Only the user's own divisions have brackets worth fetching. */
+    private fun gamesInMyDivisions(games: List<Game>): List<Game> {
+        val myDivisions = games
+            .filter { it.awayTeam in userTeams || it.homeTeam in userTeams }
+            .map { it.division }
+            .toSet()
+        return if (myDivisions.isEmpty()) emptyList()
+               else games.filter { it.division in myDivisions }
     }
 
     override fun onResume() {
@@ -232,9 +296,10 @@ class ScheduleFragment : Fragment() {
     private fun onSyncNow() {
         viewLifecycleOwner.lifecycleScope.launch {
             setSyncBusy(true, "Syncing…")
-            performSync()
+            performSync()          // refreshes the projections as part of the sync
             setSyncBusy(false)
             renderSyncStatus()
+            if (_binding != null) renderGames()
         }
     }
 
@@ -249,13 +314,29 @@ class ScheduleFragment : Fragment() {
 
         val myGamesForSync = games.filter { it.awayTeam in userTeams || it.homeTeam in userTeams }
 
+        // Placeholders for the projected opening playoff games ride along with the real ones. On a
+        // standings failure the cached projections are used, so a hiccup can't wipe the entry.
+        val projections = withContext(Dispatchers.IO) {
+            StandingsScraper.fetchProjections(gamesInMyDivisions(games))
+                .onSuccess { Prefs.setPlayoffProjections(ctx, it) }
+                .getOrElse { Prefs.getPlayoffProjections(ctx) }
+        }
+        AppData.playoffProjections = projections
+        val openers = PlayoffPlaceholders.projectedOpeners(
+            StandingsScraper.applyTo(games, projections), userTeams)
+        val placeholders = PlayoffPlaceholders.forCalendar(openers)
+
         return try {
             withContext(Dispatchers.IO) {
                 val calendarId = CalendarSync.findOrCreateCalendar(ctx)
-                CalendarSync.syncEvents(ctx, calendarId, myGamesForSync)
+                CalendarSync.syncEvents(ctx, calendarId, myGamesForSync + placeholders)
 
                 Prefs.setGameFingerprints(ctx,
                     myGamesForSync.associate { it.gameId to ChangeDetector.fingerprint(it) })
+                // Moves the playoff baseline forward without notifying: the user is looking at the
+                // refreshed bracket right now, so a notification about it would be noise.
+                Prefs.setPlayoffSlotSnapshot(ctx, PlayoffChangeDetector.nextSnapshot(
+                    Prefs.getPlayoffSlotSnapshot(ctx), openers, userTeams))
                 Prefs.setSyncState(ctx, SyncState(
                     calendarId   = calendarId,
                     lastSyncedAt = System.currentTimeMillis(),
@@ -427,11 +508,14 @@ class ScheduleFragment : Fragment() {
     // ── ICS export ────────────────────────────────────────────────────────────
 
     private fun exportAllAsIcs() {
-        // Unseeded playoff slots aren't the user's games yet — a division can have several on the
-        // same night and they'd only play one, so keep them out of a bulk calendar export.
-        val exportableGames = myGames.filter {
-            it.startTimeMs > 0 && (it.awayTeam in userTeams || it.homeTeam in userTeams)
-        }
+        // Real games, plus the projected opening playoff game — the same set the calendar sync
+        // writes. The other unseeded slots stay out: a division runs several on one night and the
+        // user plays at most one, so there's nothing specific to export.
+        val exportableGames = (
+            myGames.filter {
+                it.startTimeMs > 0 && (it.awayTeam in userTeams || it.homeTeam in userTeams)
+            } + PlayoffPlaceholders.forCalendar(myGames, userTeams)
+        ).sortedBy { it.startTimeMs }
         if (exportableGames.isEmpty()) {
             Toast.makeText(requireContext(), "No games with parseable times to export", Toast.LENGTH_SHORT).show()
             return

@@ -91,6 +91,17 @@
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
 
+        <!-- Bracket round + "projected from standings" note for unseeded playoff slots -->
+        <TextView
+            android:id="@+id/tv_projection_note"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:gravity="center"
+            android:textColor="@color/text_hint"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
         <!-- Divider -->
         <View
             android:layout_width="match_parent"

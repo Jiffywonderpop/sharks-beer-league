@@ -145,8 +145,15 @@ object CalendarSync {
         put(CalendarContract.Events.DTEND,          game.startTimeMs + GAME_DURATION_MS)
         put(CalendarContract.Events.EVENT_TIMEZONE, TZ_LA)
         put(CalendarContract.Events.EVENT_LOCATION, formatRinkLocation(game.rink))
-        put(CalendarContract.Events.DESCRIPTION,
-            "Division: ${game.division}\nGame ID: ${game.gameId}\nvia SIAHL Beer League")
+        put(CalendarContract.Events.DESCRIPTION, buildString {
+            append("Division: ${game.division}\n")
+            append("Game ID: ${game.gameId}\n")
+            game.projection?.takeIf { it.isProjected }?.let { p ->
+                append("${p.roundLabel} — projected from the current standings. ")
+                append("The date, time and rink update automatically if the seeding changes.\n")
+            }
+            append("via SIAHL Beer League")
+        })
     }
 
     private fun ExistingEvent.needsUpdate(game: Game): Boolean {

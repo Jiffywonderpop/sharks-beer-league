@@ -10,7 +10,10 @@ import androidx.core.app.NotificationCompat
 import androidx.work.*
 import com.sharks.beerleague.MainActivity
 import com.sharks.beerleague.R
+import com.sharks.beerleague.model.Game
+import com.sharks.beerleague.model.PlayoffProjection
 import com.sharks.beerleague.network.ScheduleScraper
+import com.sharks.beerleague.network.StandingsScraper
 import com.sharks.beerleague.storage.PendingChanges
 import com.sharks.beerleague.storage.Prefs
 import com.sharks.beerleague.storage.SyncState
@@ -22,10 +25,13 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         private const val WORK_NAME          = "sharks_schedule_sync"
         private const val CHANNEL_ID         = "sharks_schedule_changes"
         private const val CHANNEL_ID_CONFLICT = "sharks_game_conflicts"
+        private const val CHANNEL_ID_PLAYOFF  = "sharks_playoff_bracket"
         private const val NOTIF_ID           = 1001
         private const val NOTIF_ID_CONFLICT  = 1002
+        private const val NOTIF_ID_PLAYOFF   = 1003
         private const val PENDING_REQ_SCHEDULE  = 100
         private const val PENDING_REQ_CONFLICT  = 101
+        private const val PENDING_REQ_PLAYOFF   = 102
 
         /** Enqueue a 6-hour repeating sync (no-op if already enqueued with KEEP policy). */
         fun schedule(ctx: Context) {
@@ -68,12 +74,27 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val oldFingerprints = Prefs.getGameFingerprints(ctx)
         val changes = ChangeDetector.detect(oldFingerprints, myGames)
 
+        // Standings move as the season plays out, so the projected bracket is refreshed on the same
+        // cadence as the schedule itself, and each team's projected opening playoff game goes onto
+        // the calendar alongside its real games.
+        val projections  = refreshPlayoffProjections(ctx, games, myGames)
+        val openers      = PlayoffPlaceholders.projectedOpeners(
+            StandingsScraper.applyTo(games, projections), teams)
+        val placeholders = PlayoffPlaceholders.forCalendar(openers)
+
+        // Seeding changes never touch the feed — the slot reads "playoff ice, teams TBD" either
+        // way — so they're compared against their own baseline rather than the game fingerprints.
+        val playoffSnapshot = Prefs.getPlayoffSlotSnapshot(ctx)
+        val playoffChanges  = PlayoffChangeDetector.detect(playoffSnapshot, openers)
+
         return try {
             val calendarId = CalendarSync.findOrCreateCalendar(ctx)
-            CalendarSync.syncEvents(ctx, calendarId, myGames)
+            CalendarSync.syncEvents(ctx, calendarId, myGames + placeholders)
 
             Prefs.setGameFingerprints(ctx,
                 myGames.associate { it.gameId to ChangeDetector.fingerprint(it) })
+            Prefs.setPlayoffSlotSnapshot(ctx,
+                PlayoffChangeDetector.nextSnapshot(playoffSnapshot, openers, teams))
             Prefs.setSyncState(ctx, SyncState(
                 calendarId   = calendarId,
                 lastSyncedAt = System.currentTimeMillis(),
@@ -84,6 +105,10 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
             if (changes != null) {
                 Prefs.setPendingChanges(ctx, changes)
                 postScheduleNotification(ctx, changes)
+            }
+
+            if (playoffChanges.isNotEmpty()) {
+                postPlayoffNotification(ctx, playoffChanges)
             }
 
             val conflictCount = ChangeDetector.detectConflicts(myGames)
@@ -99,6 +124,27 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 lastError = e.message ?: "Sync failed"))
             Result.retry()
         }
+    }
+
+    // ── Playoff projections ───────────────────────────────────────────────────
+
+    /**
+     * Refreshes the projected playoff bracket for the divisions the user plays in and caches it for
+     * the schedule screen. A standings outage falls back to the last known projections rather than
+     * returning nothing: an empty result would drop the placeholders out of the sync, and
+     * CalendarSync would delete the user's playoff entry over a transient network error.
+     */
+    private suspend fun refreshPlayoffProjections(
+        ctx: Context,
+        allGames: List<Game>,
+        myGames: List<Game>
+    ): Map<String, PlayoffProjection> {
+        val myDivisions = myGames.map { it.division }.toSet()
+        if (myDivisions.isEmpty()) return emptyMap()
+
+        return StandingsScraper.fetchProjections(allGames.filter { it.division in myDivisions })
+            .onSuccess { Prefs.setPlayoffProjections(ctx, it) }
+            .getOrElse { Prefs.getPlayoffProjections(ctx) }
     }
 
     // ── Notifications ─────────────────────────────────────────────────────────
@@ -146,6 +192,36 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         try {
             nm.notify(NOTIF_ID, notif)
+        } catch (_: SecurityException) { }
+    }
+
+    /**
+     * Tells the user their projected playoff game moved. Each line names the team, because someone
+     * following two teams can't otherwise tell which bracket shifted, and carries the new date,
+     * time and rink so the notification stands on its own.
+     */
+    private fun postPlayoffNotification(ctx: Context, changes: List<PlayoffChangeDetector.Change>) {
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureChannel(nm, CHANNEL_ID_PLAYOFF, "Playoff Bracket",
+            "Alerts when standings move your projected playoff matchup")
+
+        val lines = changes.map { it.description }
+        val title = if (changes.size == 1 && !changes.first().movedIce)
+            "Playoff Matchup Changed"
+        else
+            "Playoff Schedule Changed"
+
+        val notif = NotificationCompat.Builder(ctx, CHANNEL_ID_PLAYOFF)
+            .setSmallIcon(R.drawable.ic_calendar_small)
+            .setContentTitle(title)
+            .setContentText(lines.first())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setContentIntent(buildOpenSchedulePendingIntent(ctx, PENDING_REQ_PLAYOFF))
+            .setAutoCancel(true)
+            .build()
+
+        try {
+            nm.notify(NOTIF_ID_PLAYOFF, notif)
         } catch (_: SecurityException) { }
     }
 

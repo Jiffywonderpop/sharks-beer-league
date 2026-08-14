@@ -1,6 +1,8 @@
 package com.sharks.beerleague.storage
 
 import android.content.Context
+import com.sharks.beerleague.model.PlayoffProjection
+import com.sharks.beerleague.model.PlayoffSide
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +41,9 @@ object Prefs {
     private const val KEY_PENDING_CHANGES  = "pending_changes"
     private const val KEY_FINGERPRINTS     = "game_fingerprints"
     private const val KEY_CONFLICT_COUNT   = "conflict_count"
+    private const val KEY_PROJECTIONS      = "playoff_projections"
+    private const val KEY_PROJECTIONS_AT   = "playoff_projections_at"
+    private const val KEY_PLAYOFF_SLOTS    = "playoff_slot_snapshot"
     private const val KEY_SCHEDULE_FORMAT  = "schedule_format_version"
     // Bump this whenever the scraper's game ID or fingerprint scheme changes to avoid spurious
     // change notifications.
@@ -146,6 +151,9 @@ object Prefs {
             prefs(ctx).edit()
                 .remove(KEY_FINGERPRINTS)
                 .remove(KEY_CONFLICT_COUNT)
+                // Rink and time strings come from the same scraper, so a stale playoff baseline
+                // would read as every projected slot having moved.
+                .remove(KEY_PLAYOFF_SLOTS)
                 .putInt(KEY_SCHEDULE_FORMAT, CURRENT_FORMAT)
                 .apply()
         }
@@ -160,18 +168,98 @@ object Prefs {
         prefs(ctx).edit().putInt(KEY_CONFLICT_COUNT, count).apply()
     }
 
-    // ── Game fingerprints (gameId → "startMs|rink") ───────────────────────────
+    // ── Playoff projections (slot key → projected matchup) ────────────────────
 
-    fun getGameFingerprints(ctx: Context): Map<String, String> {
-        val json = prefs(ctx).getString(KEY_FINGERPRINTS, null) ?: return emptyMap()
+    /**
+     * Cached so the schedule shows projected playoff matchups the moment it opens, and keeps
+     * showing them if a later standings fetch fails. Refreshed on every sync, foreground or
+     * background. Keys embed the division, start time and rink, so entries for a slot that moved
+     * simply stop matching rather than showing the wrong matchup.
+     */
+    fun getPlayoffProjections(ctx: Context): Map<String, PlayoffProjection> {
+        val json = prefs(ctx).getString(KEY_PROJECTIONS, null) ?: return emptyMap()
+        return try {
+            val root = JSONObject(json)
+            buildMap {
+                for (key in root.keys()) {
+                    val obj = root.getJSONObject(key)
+                    put(key, PlayoffProjection(
+                        roundLabel = obj.optString("round"),
+                        away       = readSide(obj.getJSONObject("away")),
+                        home       = readSide(obj.getJSONObject("home"))
+                    ))
+                }
+            }
+        } catch (_: Exception) { emptyMap() }
+    }
+
+    fun setPlayoffProjections(ctx: Context, projections: Map<String, PlayoffProjection>) {
+        val root = JSONObject()
+        for ((key, projection) in projections) {
+            root.put(key, JSONObject().apply {
+                put("round", projection.roundLabel)
+                put("away",  writeSide(projection.away))
+                put("home",  writeSide(projection.home))
+            })
+        }
+        prefs(ctx).edit()
+            .putString(KEY_PROJECTIONS, root.toString())
+            .putLong(KEY_PROJECTIONS_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    /** When the projections were last refreshed, or 0 if never. */
+    fun getPlayoffProjectionsAt(ctx: Context): Long =
+        prefs(ctx).getLong(KEY_PROJECTIONS_AT, 0L)
+
+    private fun readSide(obj: JSONObject) = PlayoffSide(
+        teamName    = obj.optString("team"),
+        seed        = obj.optInt("seed", 0).takeIf { it > 0 },
+        sourceLabel = obj.optString("source"),
+        isProjected = obj.optBoolean("projected", true)
+    )
+
+    private fun writeSide(side: PlayoffSide) = JSONObject().apply {
+        put("team",      side.teamName)
+        put("seed",      side.seed ?: 0)
+        put("source",    side.sourceLabel)
+        put("projected", side.isProjected)
+    }
+
+    // ── Projected playoff openers (team → "startMs|rink|opponent") ────────────
+
+    /**
+     * Last known projected opening playoff game per team, so the next sync can tell whether the
+     * standings moved a team into a different bracket slot. The schedule feed can't answer that —
+     * an unseeded playoff slot looks identical either way — so it needs its own baseline rather
+     * than riding along with the game fingerprints.
+     */
+    fun getPlayoffSlotSnapshot(ctx: Context): Map<String, String> =
+        getStringMap(ctx, KEY_PLAYOFF_SLOTS)
+
+    fun setPlayoffSlotSnapshot(ctx: Context, snapshot: Map<String, String>) {
+        setStringMap(ctx, KEY_PLAYOFF_SLOTS, snapshot)
+    }
+
+    // ── Game fingerprints (gameId → "startMs|rink|away@home") ─────────────────
+
+    fun getGameFingerprints(ctx: Context): Map<String, String> =
+        getStringMap(ctx, KEY_FINGERPRINTS)
+
+    fun setGameFingerprints(ctx: Context, fingerprints: Map<String, String>) {
+        setStringMap(ctx, KEY_FINGERPRINTS, fingerprints)
+    }
+
+    private fun getStringMap(ctx: Context, key: String): Map<String, String> {
+        val json = prefs(ctx).getString(key, null) ?: return emptyMap()
         return try {
             val obj = JSONObject(json)
             buildMap { obj.keys().forEach { k -> put(k, obj.getString(k)) } }
         } catch (_: Exception) { emptyMap() }
     }
 
-    fun setGameFingerprints(ctx: Context, fingerprints: Map<String, String>) {
-        val obj = JSONObject().also { o -> fingerprints.forEach { (k, v) -> o.put(k, v) } }
-        prefs(ctx).edit().putString(KEY_FINGERPRINTS, obj.toString()).apply()
+    private fun setStringMap(ctx: Context, key: String, values: Map<String, String>) {
+        val obj = JSONObject().also { o -> values.forEach { (k, v) -> o.put(k, v) } }
+        prefs(ctx).edit().putString(key, obj.toString()).apply()
     }
 }

@@ -18,6 +18,9 @@
     <string name="rsvp_note_hint">icevite requires a note (e.g. \"might be 10 min late\")</string>
     <string name="badge_playoff">PLAYOFF</string>
     <string name="playoff_slot_tbd">Playoff slot — matchup TBD</string>
+    <!-- %1$s is the bracket round, e.g. "Play-In 1" -->
+    <string name="playoff_round_projected">%1$s · projected from current standings</string>
+    <string name="playoff_round_seeded">%1$s</string>
     <plurals name="playoff_night_tbd">
         <item quantity="one">Playoff round — %1$d slot, matchup TBD</item>
         <item quantity="other">Playoff round — %1$d slots, matchup TBD</item>
