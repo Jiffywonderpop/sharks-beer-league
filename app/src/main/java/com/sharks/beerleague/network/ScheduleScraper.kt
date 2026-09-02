@@ -10,7 +10,7 @@ import java.util.*
 
 object ScheduleScraper {
 
-    private const val SCHEDULE_URL =
+    private const val SCHEDULE_BASE_URL =
         "https://stats.sharksice.timetoscore.com/team-cal.php?stat_class=1&league=1"
 
     // The full-league feed is ~600 KB and the server regularly takes 30–40 s to produce it.
@@ -22,9 +22,15 @@ object ScheduleScraper {
     // the league has put on the ice schedule but not yet seeded.
     private val SUMMARY_TEAMS_REGEX = Regex("""^(.*?)\s*@\s*(.*)$""")
 
-    suspend fun fetchSchedule(): Result<List<Game>> = withContext(Dispatchers.IO) {
+    /**
+     * @param seasonId the SIAHL season to pull, from [SeasonResolver]. Null (or blank) pulls the
+     * feed without a `season` parameter, letting timetoscore serve the season it considers current.
+     */
+    suspend fun fetchSchedule(seasonId: String? = null): Result<List<Game>> = withContext(Dispatchers.IO) {
         runCatching {
-            val icsText = Jsoup.connect(SCHEDULE_URL)
+            val url = if (seasonId.isNullOrBlank()) SCHEDULE_BASE_URL
+                      else "$SCHEDULE_BASE_URL&season=$seasonId"
+            val icsText = Jsoup.connect(url)
                 .userAgent("Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/91.0.4472.120 Mobile Safari/537.36")
                 .timeout(FETCH_TIMEOUT_MS)
                 .maxBodySize(0)          // default is 1 MB; the feed is close to that and growing

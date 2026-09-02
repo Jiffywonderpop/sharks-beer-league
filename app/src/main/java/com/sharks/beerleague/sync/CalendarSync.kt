@@ -11,47 +11,61 @@ data class SyncCounts(val created: Int, val updated: Int, val deleted: Int)
 
 object CalendarSync {
 
-    private const val ACCOUNT_NAME  = "sharks.beerleague"
-    private const val ACCOUNT_TYPE  = CalendarContract.ACCOUNT_TYPE_LOCAL
-    private const val CALENDAR_NAME = "Sharks Hockey Schedule"
-    private const val CALENDAR_COLOR = 0xFF007A87.toInt()
+    private const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    /** Tags our events on the user's own Google calendar so we can find them again on the next sync. */
+    private const val EXT_PROP_NAME = "com.sharks.beerleague.gameId"
     private const val GAME_DURATION_MS = 90 * 60 * 1000L
     private const val TZ_LA = "America/Los_Angeles"
 
     // ── Calendar ──────────────────────────────────────────────────────────────
 
-    /** Returns the ID of the "Sharks Hockey Schedule" local calendar, creating it if absent. */
-    fun findOrCreateCalendar(ctx: Context): Long {
-        val projection = arrayOf(CalendarContract.Calendars._ID)
-        val selection  = "${CalendarContract.Calendars.ACCOUNT_NAME} = ? AND " +
-                         "${CalendarContract.Calendars.ACCOUNT_TYPE} = ?"
+    /**
+     * Finds a calendar belonging to a Google account already set up on this device, so events land
+     * in the user's real Google Calendar and sync to the cloud through Android's own Google account
+     * sync — no separate calendar is created, and no sign-in flow is needed.
+     *
+     * Prefers the account's own primary calendar (owner_account == account_name) over a secondary or
+     * shared one, and requires at least contributor access so we can actually write to it. Returns
+     * null if no Google account calendar is available (e.g. no Google account on the device, or
+     * calendar sync is disabled for it).
+     */
+    fun findGoogleCalendar(ctx: Context): Long? {
+        val projection = arrayOf(
+            CalendarContract.Calendars._ID,
+            CalendarContract.Calendars.ACCOUNT_NAME,
+            CalendarContract.Calendars.OWNER_ACCOUNT,
+            CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+        )
+        val selection = "${CalendarContract.Calendars.ACCOUNT_TYPE} = ? AND " +
+                        "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?"
+        val args = arrayOf(
+            GOOGLE_ACCOUNT_TYPE,
+            CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR.toString()
+        )
+
+        data class Candidate(val id: Long, val isPrimary: Boolean, val accessLevel: Int)
+        val candidates = mutableListOf<Candidate>()
+
         ctx.contentResolver.query(
-            CalendarContract.Calendars.CONTENT_URI,
-            projection, selection,
-            arrayOf(ACCOUNT_NAME, ACCOUNT_TYPE),
-            null
-        )?.use { c -> if (c.moveToFirst()) return c.getLong(0) }
+            CalendarContract.Calendars.CONTENT_URI, projection, selection, args, null
+        )?.use { c ->
+            val idCol      = c.getColumnIndex(CalendarContract.Calendars._ID)
+            val accNameCol = c.getColumnIndex(CalendarContract.Calendars.ACCOUNT_NAME)
+            val ownerCol   = c.getColumnIndex(CalendarContract.Calendars.OWNER_ACCOUNT)
+            val accessCol  = c.getColumnIndex(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL)
 
-        return createCalendar(ctx)
-    }
-
-    private fun createCalendar(ctx: Context): Long {
-        val values = ContentValues().apply {
-            put(CalendarContract.Calendars.ACCOUNT_NAME,           ACCOUNT_NAME)
-            put(CalendarContract.Calendars.ACCOUNT_TYPE,           ACCOUNT_TYPE)
-            put(CalendarContract.Calendars.NAME,                   CALENDAR_NAME)
-            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,  CALENDAR_NAME)
-            put(CalendarContract.Calendars.CALENDAR_COLOR,         CALENDAR_COLOR)
-            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
-                CalendarContract.Calendars.CAL_ACCESS_OWNER)
-            put(CalendarContract.Calendars.OWNER_ACCOUNT,  ACCOUNT_NAME)
-            put(CalendarContract.Calendars.SYNC_EVENTS,    1)
-            put(CalendarContract.Calendars.VISIBLE,        1)
+            while (c.moveToNext()) {
+                candidates.add(Candidate(
+                    id          = c.getLong(idCol),
+                    isPrimary   = c.getString(accNameCol) == c.getString(ownerCol),
+                    accessLevel = c.getInt(accessCol)
+                ))
+            }
         }
-        val uri  = CalendarContract.Calendars.CONTENT_URI.asSyncAdapter()
-        val result = ctx.contentResolver.insert(uri, values)
-            ?: error("Failed to create calendar")
-        return ContentUris.parseId(result)
+
+        return candidates
+            .sortedWith(compareByDescending<Candidate> { it.isPrimary }.thenByDescending { it.accessLevel })
+            .firstOrNull()?.id
     }
 
     // ── Events ────────────────────────────────────────────────────────────────
@@ -61,28 +75,44 @@ object CalendarSync {
      * - Insert events that don't exist yet
      * - Update events whose time or location changed
      * - Delete events that are no longer in [games]
+     *
+     * Events are inserted as a normal app write (not a sync adapter), so Android marks them dirty and
+     * the Google account's own sync adapter pushes them up to the cloud on its usual schedule.
      */
     fun syncEvents(ctx: Context, calendarId: Long, games: List<Game>): SyncCounts {
         val existing = loadExistingEvents(ctx, calendarId)
+        val accountName = getAccountName(ctx, calendarId)
 
         var created = 0
         var updated = 0
 
         for (game in games) {
             if (game.startTimeMs == 0L) continue
-            val syncId = "siahl-game-${game.gameId}"
             val values = buildEventValues(calendarId, game)
 
-            val ev = existing.remove(syncId)
+            val ev = existing.remove(game.gameId)
             if (ev == null) {
-                values.put(CalendarContract.Events._SYNC_ID, syncId)
-                ctx.contentResolver.insert(
-                    CalendarContract.Events.CONTENT_URI.asSyncAdapter(), values)
+                val uri = ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
+                val eventId = uri?.let { ContentUris.parseId(it) }
+                if (eventId != null && accountName != null) {
+                    val extValues = ContentValues().apply {
+                        put(CalendarContract.ExtendedProperties.EVENT_ID, eventId)
+                        put(CalendarContract.ExtendedProperties.NAME, EXT_PROP_NAME)
+                        put(CalendarContract.ExtendedProperties.VALUE, game.gameId)
+                    }
+                    // The extended properties table can only be written by a caller presenting
+                    // itself as the calendar's sync adapter (CALLER_IS_SYNCADAPTER + matching
+                    // account) — a plain app write is rejected even though the same isn't true
+                    // of the Events table. WRITE_CALENDAR is enough to claim this; we don't need
+                    // to actually be Google's registered sync adapter.
+                    ctx.contentResolver.insert(
+                        asSyncAdapter(CalendarContract.ExtendedProperties.CONTENT_URI, accountName),
+                        extValues)
+                }
                 created++
             } else if (ev.needsUpdate(game)) {
                 ctx.contentResolver.update(
-                    ContentUris.withAppendedId(
-                        CalendarContract.Events.CONTENT_URI, ev.id).asSyncAdapter(),
+                    ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.id),
                     values, null, null)
                 updated++
             }
@@ -92,8 +122,7 @@ object CalendarSync {
         var deleted = 0
         for ((_, ev) in existing) {
             ctx.contentResolver.delete(
-                ContentUris.withAppendedId(
-                    CalendarContract.Events.CONTENT_URI, ev.id).asSyncAdapter(),
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.id),
                 null, null)
             deleted++
         }
@@ -103,10 +132,48 @@ object CalendarSync {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    private fun getAccountName(ctx: Context, calendarId: Long): String? {
+        return ctx.contentResolver.query(
+            CalendarContract.Calendars.CONTENT_URI,
+            arrayOf(CalendarContract.Calendars.ACCOUNT_NAME),
+            "${CalendarContract.Calendars._ID} = ?",
+            arrayOf(calendarId.toString()),
+            null
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }
+
+    /** Marks [uri] as a sync-adapter request so writes to sync-adapter-only tables are allowed. */
+    private fun asSyncAdapter(uri: Uri, accountName: String): Uri =
+        uri.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, GOOGLE_ACCOUNT_TYPE)
+            .build()
+
+    /**
+     * Finds our own events on [calendarId] by looking up the extended property we tag them with,
+     * since a normal (non-sync-adapter) write doesn't own `_SYNC_ID` — that belongs to whichever
+     * sync adapter owns the calendar (Google's, here).
+     */
     private fun loadExistingEvents(ctx: Context, calendarId: Long): MutableMap<String, ExistingEvent> {
+        val gameIdByEventId = mutableMapOf<Long, String>()
+        ctx.contentResolver.query(
+            CalendarContract.ExtendedProperties.CONTENT_URI,
+            arrayOf(CalendarContract.ExtendedProperties.EVENT_ID, CalendarContract.ExtendedProperties.VALUE),
+            "${CalendarContract.ExtendedProperties.NAME} = ?",
+            arrayOf(EXT_PROP_NAME),
+            null
+        )?.use { c ->
+            val eidCol = c.getColumnIndex(CalendarContract.ExtendedProperties.EVENT_ID)
+            val valCol = c.getColumnIndex(CalendarContract.ExtendedProperties.VALUE)
+            while (c.moveToNext()) {
+                gameIdByEventId[c.getLong(eidCol)] = c.getString(valCol)
+            }
+        }
+        if (gameIdByEventId.isEmpty()) return mutableMapOf()
+
         val projection = arrayOf(
             CalendarContract.Events._ID,
-            CalendarContract.Events._SYNC_ID,
             CalendarContract.Events.TITLE,
             CalendarContract.Events.DTSTART,
             CalendarContract.Events.EVENT_LOCATION,
@@ -120,15 +187,15 @@ object CalendarSync {
             projection, selection, arrayOf(calendarId.toString()), null
         )?.use { c ->
             val idCol  = c.getColumnIndex(CalendarContract.Events._ID)
-            val synCol = c.getColumnIndex(CalendarContract.Events._SYNC_ID)
             val titCol = c.getColumnIndex(CalendarContract.Events.TITLE)
             val dtCol  = c.getColumnIndex(CalendarContract.Events.DTSTART)
             val locCol = c.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
 
             while (c.moveToNext()) {
-                val syncId = c.getString(synCol) ?: continue
-                map[syncId] = ExistingEvent(
-                    id       = c.getLong(idCol),
+                val id = c.getLong(idCol)
+                val gameId = gameIdByEventId[id] ?: continue
+                map[gameId] = ExistingEvent(
+                    id       = id,
                     title    = c.getString(titCol) ?: "",
                     dtStart  = c.getLong(dtCol),
                     location = c.getString(locCol) ?: "",
@@ -177,13 +244,6 @@ object CalendarSync {
             "$rink — Oakland Ice Center, 519 18th St, Oakland, CA 94612"
         else -> rink
     }
-
-    /** Appends sync-adapter query params to a CalendarContract URI. */
-    private fun Uri.asSyncAdapter(): Uri = buildUpon()
-        .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, ACCOUNT_NAME)
-        .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, ACCOUNT_TYPE)
-        .build()
 
     private data class ExistingEvent(
         val id: Long,

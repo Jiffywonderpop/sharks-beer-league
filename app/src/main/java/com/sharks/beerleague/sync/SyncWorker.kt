@@ -13,6 +13,7 @@ import com.sharks.beerleague.R
 import com.sharks.beerleague.model.Game
 import com.sharks.beerleague.model.PlayoffProjection
 import com.sharks.beerleague.network.ScheduleScraper
+import com.sharks.beerleague.network.SeasonResolver
 import com.sharks.beerleague.network.StandingsScraper
 import com.sharks.beerleague.storage.PendingChanges
 import com.sharks.beerleague.storage.Prefs
@@ -33,6 +34,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         private const val PENDING_REQ_CONFLICT  = 101
         private const val PENDING_REQ_PLAYOFF   = 102
 
+        private const val TAG_POSTGAME              = "sharks_playoff_postgame"
+        private const val WORK_NAME_POSTGAME_PREFIX = "sharks_playoff_postgame_"
+        private const val GAME_DURATION_MS           = 90 * 60 * 1000L
+        // Gives the league a little time to post the result before we go check the bracket again.
+        private const val POST_GAME_BUFFER_MS        = 20 * 60 * 1000L
+
         /** Enqueue a 6-hour repeating sync (no-op if already enqueued with KEEP policy). */
         fun schedule(ctx: Context) {
             val request = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS)
@@ -46,9 +53,42 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
 
-        /** Cancel the background sync. */
+        /** Cancel the background sync, including any pending post-game playoff checks. */
         fun cancel(ctx: Context) {
             WorkManager.getInstance(ctx).cancelUniqueWork(WORK_NAME)
+            WorkManager.getInstance(ctx).cancelAllWorkByTag(TAG_POSTGAME)
+        }
+
+        /**
+         * Beyond the periodic 6-hour sync, queue a one-off sync shortly after each of [playoffGames]
+         * is expected to finish. Standings and bracket seeding only move once a playoff game is
+         * played, and waiting up to 6 hours for the next periodic run to notice would sit on that
+         * news for most of an evening. Each request is keyed to its game id with REPLACE, so
+         * re-running this on every sync just re-times it if the slot moves, instead of piling up
+         * duplicates.
+         */
+        fun schedulePostGameSyncs(ctx: Context, playoffGames: List<Game>) {
+            val now = System.currentTimeMillis()
+            for (game in playoffGames) {
+                if (game.startTimeMs <= 0L) continue
+                val triggerAt = game.startTimeMs + GAME_DURATION_MS + POST_GAME_BUFFER_MS
+                if (triggerAt <= now) continue
+
+                val request = OneTimeWorkRequestBuilder<SyncWorker>()
+                    .setInitialDelay(triggerAt - now, TimeUnit.MILLISECONDS)
+                    .addTag(TAG_POSTGAME)
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .build()
+                    )
+                    .build()
+                WorkManager.getInstance(ctx).enqueueUniqueWork(
+                    "$WORK_NAME_POSTGAME_PREFIX${game.gameId}",
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+            }
         }
     }
 
@@ -63,7 +103,11 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         // spurious "all games new / all games cancelled" notification on first run.
         Prefs.clearFingerprintsIfFormatChanged(ctx)
 
-        val games = ScheduleScraper.fetchSchedule()
+        // Same treatment when the league rolls over to a new season: every game id changes at once.
+        val seasonId = SeasonResolver.resolveCurrentSeasonId()
+        Prefs.clearBaselinesIfSeasonChanged(ctx, seasonId)
+
+        val games = ScheduleScraper.fetchSchedule(seasonId)
             .getOrElse { err ->
                 Prefs.setSyncState(ctx, Prefs.getSyncState(ctx).copy(
                     lastError = err.message ?: "Fetch failed"))
@@ -87,8 +131,18 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         val playoffSnapshot = Prefs.getPlayoffSlotSnapshot(ctx)
         val playoffChanges  = PlayoffChangeDetector.detect(playoffSnapshot, openers)
 
+        // A result only moves the bracket once a playoff game is actually played, so this is
+        // scheduled regardless of how the calendar sync below turns out.
+        schedulePostGameSyncs(ctx, myGames.filter { it.isPlayoff } + placeholders)
+
+        val calendarId = CalendarSync.findGoogleCalendar(ctx)
+        if (calendarId == null) {
+            Prefs.setSyncState(ctx, Prefs.getSyncState(ctx).copy(
+                lastError = "No Google account calendar found on this device"))
+            return Result.failure()
+        }
+
         return try {
-            val calendarId = CalendarSync.findOrCreateCalendar(ctx)
             CalendarSync.syncEvents(ctx, calendarId, myGames + placeholders)
 
             Prefs.setGameFingerprints(ctx,

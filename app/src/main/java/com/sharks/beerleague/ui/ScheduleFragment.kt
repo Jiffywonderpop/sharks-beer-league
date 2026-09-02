@@ -29,6 +29,7 @@ import com.sharks.beerleague.model.IceviteRsvpState
 import com.sharks.beerleague.model.PlayoffProjection
 import com.sharks.beerleague.network.IceviteMatcher
 import com.sharks.beerleague.network.ScheduleScraper
+import com.sharks.beerleague.network.SeasonResolver
 import com.sharks.beerleague.network.StandingsScraper
 import com.sharks.beerleague.storage.Prefs
 import com.sharks.beerleague.storage.SyncState
@@ -305,7 +306,9 @@ class ScheduleFragment : Fragment() {
 
     private suspend fun performSync(): Boolean {
         val ctx = requireContext()
-        val games = withContext(Dispatchers.IO) { ScheduleScraper.fetchSchedule() }
+        val seasonId = withContext(Dispatchers.IO) { SeasonResolver.resolveCurrentSeasonId() }
+        Prefs.clearBaselinesIfSeasonChanged(ctx, seasonId)
+        val games = withContext(Dispatchers.IO) { ScheduleScraper.fetchSchedule(seasonId) }
             .getOrElse { err ->
                 Prefs.setSyncState(ctx, Prefs.getSyncState(ctx).copy(
                     lastError = err.message ?: "Fetch failed"))
@@ -328,7 +331,10 @@ class ScheduleFragment : Fragment() {
 
         return try {
             withContext(Dispatchers.IO) {
-                val calendarId = CalendarSync.findOrCreateCalendar(ctx)
+                SyncWorker.schedulePostGameSyncs(ctx, myGamesForSync.filter { it.isPlayoff } + placeholders)
+
+                val calendarId = CalendarSync.findGoogleCalendar(ctx)
+                    ?: throw IllegalStateException("No Google account calendar found on this device")
                 CalendarSync.syncEvents(ctx, calendarId, myGamesForSync + placeholders)
 
                 Prefs.setGameFingerprints(ctx,

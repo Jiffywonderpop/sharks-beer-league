@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.sharks.beerleague.adapter.DivisionAdapter
 import com.sharks.beerleague.databinding.ActivityMainBinding
 import com.sharks.beerleague.network.ScheduleScraper
+import com.sharks.beerleague.network.SeasonResolver
 import com.sharks.beerleague.storage.Prefs
 import kotlinx.coroutines.launch
 
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         binding.layoutActions.visibility = View.GONE
 
         lifecycleScope.launch {
-            val result = ScheduleScraper.fetchSchedule()
+            val result = ScheduleScraper.fetchSchedule(SeasonResolver.resolveCurrentSeasonId())
 
             binding.progressBar.visibility = View.GONE
 

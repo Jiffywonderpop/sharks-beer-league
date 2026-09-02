@@ -45,6 +45,7 @@ object Prefs {
     private const val KEY_PROJECTIONS_AT   = "playoff_projections_at"
     private const val KEY_PLAYOFF_SLOTS    = "playoff_slot_snapshot"
     private const val KEY_SCHEDULE_FORMAT  = "schedule_format_version"
+    private const val KEY_ACTIVE_SEASON    = "active_season_id"
     // Bump this whenever the scraper's game ID or fingerprint scheme changes to avoid spurious
     // change notifications.
     //   1 = HTML table (numeric IDs)
@@ -157,6 +158,32 @@ object Prefs {
                 .putInt(KEY_SCHEDULE_FORMAT, CURRENT_FORMAT)
                 .apply()
         }
+    }
+
+    // ── Season rollover ───────────────────────────────────────────────────────
+
+    /** The SIAHL season the stored baselines belong to, or null if none has been recorded yet. */
+    fun getActiveSeasonId(ctx: Context): String? =
+        prefs(ctx).getString(KEY_ACTIVE_SEASON, null)
+
+    /**
+     * Records the season the schedule is being pulled for and, when it changes, clears the same
+     * baselines as [clearFingerprintsIfFormatChanged]. A new season replaces every game id at once;
+     * without this the first sync afterwards would report the entire previous season as cancelled
+     * and every projected playoff slot as moved. The calendar sync still runs and quietly drops the
+     * finished season's events. No-ops when [seasonId] is null so a failed season lookup never
+     * discards a valid baseline.
+     */
+    fun clearBaselinesIfSeasonChanged(ctx: Context, seasonId: String?) {
+        if (seasonId.isNullOrBlank()) return
+        val previous = prefs(ctx).getString(KEY_ACTIVE_SEASON, null)
+        val editor = prefs(ctx).edit().putString(KEY_ACTIVE_SEASON, seasonId)
+        if (previous != null && previous != seasonId) {
+            editor.remove(KEY_FINGERPRINTS)
+                .remove(KEY_CONFLICT_COUNT)
+                .remove(KEY_PLAYOFF_SLOTS)
+        }
+        editor.apply()
     }
 
     // ── Conflict count (last known count; -1 = never checked) ────────────────
