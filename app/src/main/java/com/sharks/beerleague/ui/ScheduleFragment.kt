@@ -175,6 +175,12 @@ class ScheduleFragment : Fragment() {
         suppressToggle = false
         renderSyncStatus()
 
+        // Re-arm the background sync on every open: a periodic worker that hit a terminal state on a
+        // past run (older builds could return Result.failure) stays dead until it's re-enqueued.
+        if (Prefs.isSyncEnabled(requireContext())) {
+            SyncWorker.schedule(requireContext())
+        }
+
         binding.switchLiveSync.setOnCheckedChangeListener { _, checked ->
             if (suppressToggle) return@setOnCheckedChangeListener
             if (checked) onSyncToggleOn() else onSyncToggleOff()

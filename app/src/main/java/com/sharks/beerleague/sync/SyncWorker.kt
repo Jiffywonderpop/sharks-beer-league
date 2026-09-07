@@ -18,6 +18,7 @@ import com.sharks.beerleague.network.StandingsScraper
 import com.sharks.beerleague.storage.PendingChanges
 import com.sharks.beerleague.storage.Prefs
 import com.sharks.beerleague.storage.SyncState
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
@@ -40,7 +41,13 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         // Gives the league a little time to post the result before we go check the bracket again.
         private const val POST_GAME_BUFFER_MS        = 20 * 60 * 1000L
 
-        /** Enqueue a 6-hour repeating sync (no-op if already enqueued with KEEP policy). */
+        /**
+         * Enqueue (or re-arm) the 6-hour repeating sync. Uses UPDATE rather than KEEP so a call on
+         * app launch revives the periodic work if a past run left it in a terminal state — see the
+         * note on [doWork] about never returning [Result.failure] from periodic work. For a healthy
+         * worker the request is identical each time, so UPDATE is a no-op and the schedule doesn't
+         * drift.
+         */
         fun schedule(ctx: Context) {
             val request = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS)
                 .setConstraints(
@@ -50,7 +57,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
                 )
                 .build()
             WorkManager.getInstance(ctx)
-                .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+                .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
 
         /** Cancel the background sync, including any pending post-game playoff checks. */
@@ -94,7 +101,25 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
     // ── Worker body ───────────────────────────────────────────────────────────
 
-    override suspend fun doWork(): Result {
+    /**
+     * WorkManager runs periodic work again only after [Result.success] or [Result.retry]; a single
+     * [Result.failure] marks the periodic work terminally FAILED and it never fires again. So every
+     * path here resolves to success or retry, and the whole body is wrapped so an unexpected
+     * exception (a content-provider hiccup, a parse edge case) becomes a retry instead of an
+     * uncaught throwable, which CoroutineWorker would otherwise surface as failure.
+     */
+    override suspend fun doWork(): Result =
+        try {
+            runSync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Prefs.setSyncState(applicationContext, Prefs.getSyncState(applicationContext).copy(
+                lastError = e.message ?: "Sync failed"))
+            Result.retry()
+        }
+
+    private suspend fun runSync(): Result {
         val ctx   = applicationContext
         val teams = Prefs.getSelectedTeams(ctx)
         if (teams.isEmpty()) return Result.success()
@@ -137,9 +162,12 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
         val calendarId = CalendarSync.findGoogleCalendar(ctx)
         if (calendarId == null) {
+            // Not a transient error to back off and retry against, but never Result.failure() — that
+            // would kill the periodic work for good. Record it for the UI and wait for the next run;
+            // the calendar will be there once a Google account with sync is set up on the device.
             Prefs.setSyncState(ctx, Prefs.getSyncState(ctx).copy(
                 lastError = "No Google account calendar found on this device"))
-            return Result.failure()
+            return Result.success()
         }
 
         return try {
