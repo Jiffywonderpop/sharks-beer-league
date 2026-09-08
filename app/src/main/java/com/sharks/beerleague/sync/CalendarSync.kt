@@ -3,7 +3,6 @@ package com.sharks.beerleague.sync
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
-import android.net.Uri
 import android.provider.CalendarContract
 import com.sharks.beerleague.model.Game
 
@@ -12,10 +11,18 @@ data class SyncCounts(val created: Int, val updated: Int, val deleted: Int)
 object CalendarSync {
 
     private const val GOOGLE_ACCOUNT_TYPE = "com.google"
-    /** Tags our events on the user's own Google calendar so we can find them again on the next sync. */
-    private const val EXT_PROP_NAME = "com.sharks.beerleague.gameId"
     private const val GAME_DURATION_MS = 90 * 60 * 1000L
     private const val TZ_LA = "America/Los_Angeles"
+
+    /**
+     * Every event we write carries this line in its description, and a `Game ID: <id>` line. That's
+     * how the next sync recognises its own events: it's a plain event field that a normal app write
+     * owns and that survives the Google account's cloud round-trip, unlike `_SYNC_ID` or an extended
+     * property, which belong to Google's real sync adapter and can't be reliably set or read back
+     * by us.
+     */
+    private const val EVENT_MARKER = "via SIAHL Beer League"
+    private val GAME_ID_LINE = Regex("""^Game ID: (.+)$""", RegexOption.MULTILINE)
 
     // ── Calendar ──────────────────────────────────────────────────────────────
 
@@ -78,13 +85,24 @@ object CalendarSync {
      *
      * Events are inserted as a normal app write (not a sync adapter), so Android marks them dirty and
      * the Google account's own sync adapter pushes them up to the cloud on its usual schedule.
+     *
+     * Our own events are recognised on the next run by the marker line in their description (see
+     * [loadExistingEvents]); any extra copies a past build left behind — from when it couldn't match
+     * its events and re-inserted them every run — are collapsed back to one here.
      */
     fun syncEvents(ctx: Context, calendarId: Long, games: List<Game>): SyncCounts {
-        val existing = loadExistingEvents(ctx, calendarId)
-        val accountName = getAccountName(ctx, calendarId)
+        val (existing, duplicateIds) = loadExistingEvents(ctx, calendarId)
 
         var created = 0
         var updated = 0
+        var deleted = 0
+
+        // Drop duplicate copies of games we already have an entry for.
+        for (id in duplicateIds) {
+            ctx.contentResolver.delete(
+                ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id), null, null)
+            deleted++
+        }
 
         for (game in games) {
             if (game.startTimeMs == 0L) continue
@@ -92,23 +110,7 @@ object CalendarSync {
 
             val ev = existing.remove(game.gameId)
             if (ev == null) {
-                val uri = ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
-                val eventId = uri?.let { ContentUris.parseId(it) }
-                if (eventId != null && accountName != null) {
-                    val extValues = ContentValues().apply {
-                        put(CalendarContract.ExtendedProperties.EVENT_ID, eventId)
-                        put(CalendarContract.ExtendedProperties.NAME, EXT_PROP_NAME)
-                        put(CalendarContract.ExtendedProperties.VALUE, game.gameId)
-                    }
-                    // The extended properties table can only be written by a caller presenting
-                    // itself as the calendar's sync adapter (CALLER_IS_SYNCADAPTER + matching
-                    // account) — a plain app write is rejected even though the same isn't true
-                    // of the Events table. WRITE_CALENDAR is enough to claim this; we don't need
-                    // to actually be Google's registered sync adapter.
-                    ctx.contentResolver.insert(
-                        asSyncAdapter(CalendarContract.ExtendedProperties.CONTENT_URI, accountName),
-                        extValues)
-                }
+                ctx.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
                 created++
             } else if (ev.needsUpdate(game)) {
                 ctx.contentResolver.update(
@@ -119,7 +121,6 @@ object CalendarSync {
         }
 
         // Whatever remains in `existing` was not in `games` — delete it
-        var deleted = 0
         for ((_, ev) in existing) {
             ctx.contentResolver.delete(
                 ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, ev.id),
@@ -132,77 +133,57 @@ object CalendarSync {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private fun getAccountName(ctx: Context, calendarId: Long): String? {
-        return ctx.contentResolver.query(
-            CalendarContract.Calendars.CONTENT_URI,
-            arrayOf(CalendarContract.Calendars.ACCOUNT_NAME),
-            "${CalendarContract.Calendars._ID} = ?",
-            arrayOf(calendarId.toString()),
-            null
-        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-    }
-
-    /** Marks [uri] as a sync-adapter request so writes to sync-adapter-only tables are allowed. */
-    private fun asSyncAdapter(uri: Uri, accountName: String): Uri =
-        uri.buildUpon()
-            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, accountName)
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, GOOGLE_ACCOUNT_TYPE)
-            .build()
-
     /**
-     * Finds our own events on [calendarId] by looking up the extended property we tag them with,
-     * since a normal (non-sync-adapter) write doesn't own `_SYNC_ID` — that belongs to whichever
-     * sync adapter owns the calendar (Google's, here).
+     * Finds our own events on [calendarId] by their description marker, keyed by the game id parsed
+     * out of the description. Returns the one surviving event per game id, plus the ids of any extra
+     * duplicate copies (oldest row wins) for the caller to delete.
      */
-    private fun loadExistingEvents(ctx: Context, calendarId: Long): MutableMap<String, ExistingEvent> {
-        val gameIdByEventId = mutableMapOf<Long, String>()
-        ctx.contentResolver.query(
-            CalendarContract.ExtendedProperties.CONTENT_URI,
-            arrayOf(CalendarContract.ExtendedProperties.EVENT_ID, CalendarContract.ExtendedProperties.VALUE),
-            "${CalendarContract.ExtendedProperties.NAME} = ?",
-            arrayOf(EXT_PROP_NAME),
-            null
-        )?.use { c ->
-            val eidCol = c.getColumnIndex(CalendarContract.ExtendedProperties.EVENT_ID)
-            val valCol = c.getColumnIndex(CalendarContract.ExtendedProperties.VALUE)
-            while (c.moveToNext()) {
-                gameIdByEventId[c.getLong(eidCol)] = c.getString(valCol)
-            }
-        }
-        if (gameIdByEventId.isEmpty()) return mutableMapOf()
-
+    private fun loadExistingEvents(
+        ctx: Context, calendarId: Long
+    ): Pair<MutableMap<String, ExistingEvent>, List<Long>> {
         val projection = arrayOf(
             CalendarContract.Events._ID,
             CalendarContract.Events.TITLE,
             CalendarContract.Events.DTSTART,
             CalendarContract.Events.EVENT_LOCATION,
+            CalendarContract.Events.DESCRIPTION,
         )
         val selection = "${CalendarContract.Events.CALENDAR_ID} = ? AND " +
                         "${CalendarContract.Events.DELETED} = 0"
         val map = mutableMapOf<String, ExistingEvent>()
+        val duplicateIds = mutableListOf<Long>()
 
         ctx.contentResolver.query(
             CalendarContract.Events.CONTENT_URI,
             projection, selection, arrayOf(calendarId.toString()), null
         )?.use { c ->
-            val idCol  = c.getColumnIndex(CalendarContract.Events._ID)
-            val titCol = c.getColumnIndex(CalendarContract.Events.TITLE)
-            val dtCol  = c.getColumnIndex(CalendarContract.Events.DTSTART)
-            val locCol = c.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
+            val idCol   = c.getColumnIndex(CalendarContract.Events._ID)
+            val titCol  = c.getColumnIndex(CalendarContract.Events.TITLE)
+            val dtCol    = c.getColumnIndex(CalendarContract.Events.DTSTART)
+            val locCol  = c.getColumnIndex(CalendarContract.Events.EVENT_LOCATION)
+            val descCol = c.getColumnIndex(CalendarContract.Events.DESCRIPTION)
 
             while (c.moveToNext()) {
-                val id = c.getLong(idCol)
-                val gameId = gameIdByEventId[id] ?: continue
-                map[gameId] = ExistingEvent(
-                    id       = id,
+                val description = c.getString(descCol) ?: continue
+                if (!description.contains(EVENT_MARKER)) continue
+                val gameId = GAME_ID_LINE.find(description)?.groupValues?.get(1)?.trim() ?: continue
+
+                val event = ExistingEvent(
+                    id       = c.getLong(idCol),
                     title    = c.getString(titCol) ?: "",
                     dtStart  = c.getLong(dtCol),
                     location = c.getString(locCol) ?: "",
                 )
+
+                val prior = map[gameId]
+                when {
+                    prior == null       -> map[gameId] = event
+                    event.id < prior.id -> { map[gameId] = event; duplicateIds.add(prior.id) }
+                    else                -> duplicateIds.add(event.id)
+                }
             }
         }
-        return map
+        return map to duplicateIds
     }
 
     private fun buildEventValues(calendarId: Long, game: Game) = ContentValues().apply {
